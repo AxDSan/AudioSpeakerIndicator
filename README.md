@@ -70,3 +70,7 @@ The progress bar logic was checked with a Node test against stubbed Discord APIs
 prove behaviour in live Discord, and version 5.2.0 has not been verified there.
 
 Not affiliated with Discord or BetterDiscord.
+
+## License
+
+[MIT](LICENSE)
