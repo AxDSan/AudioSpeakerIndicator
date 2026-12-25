@@ -3,8 +3,8 @@
  * @author Abdias J
  * @authorLink https://github.com/AxDSan
  * @source https://github.com/AxDSan/AudioSpeakerIndicator
- * @description Shows a 🔊 reaction and an emoji progress bar on a voice/audio message while it is playing.
- * @version 5.2.0
+ * @description Shows a 🔊 reaction and percentage emoji reactions on a voice/audio message as it is played.
+ * @version 5.3.0
  */
 
 /*@cc_on
@@ -28,11 +28,11 @@
  * WScript.Quit();
  * @else@*/
 
-const DEFAULT_PROGRESS_EMOJIS = "🟥 🟧 🟨 🟩 🟦 🟪";
+const DEFAULT_PROGRESS_EMOJIS = ":number_1: :number_25: :number_50: :number_75: :number_100:";
+// Percent played at which each progress emoji is added, in the same order.
+const PROGRESS_PERCENTS = [1, 25, 50, 75, 100];
 // Gap between reaction requests, to stay clear of Discord's rate limit.
-const REACTION_INTERVAL_MS = 350;
-// Discord allows 20 distinct reactions per message; one is the speaker.
-const MAX_SEGMENTS = 19;
+const REACTION_INTERVAL_MS = 250;
 
 module.exports = class AudioSpeakerIndicator {
     constructor(meta) {
@@ -61,6 +61,7 @@ module.exports = class AudioSpeakerIndicator {
          */
         this.messages = new Map();
         this._syncing = false;
+        this._missing = new Set();
 
         this._onAudioPlay = this._onAudioPlay.bind(this);
         this._onAudioStop = this._onAudioStop.bind(this);
@@ -90,7 +91,7 @@ module.exports = class AudioSpeakerIndicator {
                     type: "text",
                     id: "reactionEmoji",
                     name: "Reaction emoji",
-                    note: "Unicode (🔊) or custom format (<:name:id> / <a:name:id>).",
+                    note: "Unicode (🔊), :custom_name:, or <:name:id> / <a:name:id>.",
                                            value: this.settings.reactionEmoji,
                                            onChange: (value) => {
                                                this.settings.reactionEmoji = (value || "🔊").trim() || "🔊";
@@ -101,7 +102,7 @@ module.exports = class AudioSpeakerIndicator {
                     type: "switch",
                     id: "progressBar",
                     name: "Progress bar",
-                    note: "Add one reaction per segment as the clip plays. Each segment is a separate request.",
+                    note: "React at 1, 25, 50, 75 and 100 percent played. Each reaction is a separate request.",
                     value: this.settings.progressBar,
                     onChange: (value) => {
                         this.settings.progressBar = !!value;
@@ -112,7 +113,7 @@ module.exports = class AudioSpeakerIndicator {
                     type: "text",
                     id: "progressEmojis",
                     name: "Progress bar emojis",
-                    note: "Space-separated, in fill order. Each must be different (Discord allows one of each).",
+                    note: "Five emojis for 1, 25, 50, 75 and 100 percent, space-separated and all different.",
                     value: this.settings.progressEmojis,
                     onChange: (value) => {
                         this.settings.progressEmojis = (value || "").trim() || DEFAULT_PROGRESS_EMOJIS;
@@ -149,6 +150,15 @@ module.exports = class AudioSpeakerIndicator {
         // name:id
         m = raw.match(/^([^:]+):(\d+)$/);
         if (m) return { name: m[1], id: m[2], animated: false };
+
+        // :name: is one of the user's custom emojis
+        m = raw.match(/^:(\w+):$/);
+        if (m) {
+            const found = BdApi.Webpack.getStore("EmojiStore")
+                ?.getDisambiguatedEmojiContext()?.getByName(m[1]);
+            if (!found?.id) return null;
+            return { name: found.originalName ?? found.name, id: found.id, animated: !!found.animated };
+        }
 
         // unicode
         return { name: raw, id: null, animated: false };
@@ -256,8 +266,17 @@ module.exports = class AudioSpeakerIndicator {
 
     // ----- Add/remove reaction -----
     async sendReaction(method, channelId, messageId, raw) {
+        const emoji = this.parseEmoji(raw);
+        if (!emoji) {
+            if (!this._missing.has(raw)) {
+                this._missing.add(raw);
+                BdApi.UI.showToast(`AudioSpeakerIndicator: no custom emoji named ${raw}`, { type: "error" });
+            }
+            return;
+        }
+
         try {
-            await this.ReactionActions[method](channelId, messageId, this.parseEmoji(raw));
+            await this.ReactionActions[method](channelId, messageId, emoji);
         } catch (e) {
             BdApi.Logger.error(this.pluginName, `${method} failed`, e);
         }
@@ -266,7 +285,7 @@ module.exports = class AudioSpeakerIndicator {
     barEmojis() {
         const speaker = this.settings.reactionEmoji.trim();
         const list = this.settings.progressEmojis.trim().split(/\s+/).filter((e) => e && e !== speaker);
-        return [...new Set(list)].slice(0, MAX_SEGMENTS);
+        return [...new Set(list)].slice(0, PROGRESS_PERCENTS.length);
     }
 
     wantedReactions(state) {
@@ -285,7 +304,7 @@ module.exports = class AudioSpeakerIndicator {
             const missing = wanted.find((e) => !state.applied.has(e));
             if (missing) return { state, method: "addReaction", emoji: missing };
 
-            if (!state.audio) this.messages.delete(key);
+            if (!state.audio && !state.applied.size) this.messages.delete(key);
         }
         return null;
     }
@@ -354,11 +373,12 @@ module.exports = class AudioSpeakerIndicator {
         this.sync();
     }
 
-    /** Segment i lights as soon as playback enters the i-th slice of the clip. */
+    /** How many of the percentage marks playback has reached. */
     filledSegments(audioEl, total) {
         const { currentTime, duration } = audioEl;
         if (!Number.isFinite(duration) || duration <= 0) return 0;
-        return Math.min(total, Math.ceil((currentTime / duration) * total));
+        const percent = (currentTime / duration) * 100;
+        return PROGRESS_PERCENTS.slice(0, total).filter((mark) => percent >= mark).length;
     }
 
     stateOwnedBy(audioEl) {
@@ -382,9 +402,11 @@ module.exports = class AudioSpeakerIndicator {
     _onAudioStop(e) {
         const state = this.stateOwnedBy(e.currentTarget);
         if (!state) return;
+        // Reaching the end fires "pause" just before "ended"; "ended" handles it.
+        if (e.type === "pause" && e.currentTarget.ended) return;
 
         state.audio = null;
-        state.filled = 0;
+        state.filled = e.type === "ended" ? state.bar.length : 0;
         this.sync();
     }
 
@@ -428,6 +450,7 @@ module.exports = class AudioSpeakerIndicator {
 
         // Best-effort: remove every reaction we added.
         for (const state of this.messages.values()) {
+            if (!state.audio) continue;
             state.audio = null;
             state.filled = 0;
         }
