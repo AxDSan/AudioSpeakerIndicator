@@ -33,6 +33,8 @@ const DEFAULT_PROGRESS_EMOJIS = ":number_1: :number_25: :number_50: :number_75: 
 const PROGRESS_PERCENTS = [1, 25, 50, 75, 100];
 // Gap between reaction requests, to stay clear of Discord's rate limit.
 const REACTION_INTERVAL_MS = 250;
+// How long a finished clip shows all its marks before they are removed.
+const FINISHED_HOLD_MS = 1000;
 
 module.exports = class AudioSpeakerIndicator {
     constructor(meta) {
@@ -326,6 +328,15 @@ module.exports = class AudioSpeakerIndicator {
         }
 
         this._syncing = false;
+
+        // Everything is applied now, so a finished clip's hold starts here.
+        for (const state of this.messages.values()) {
+            if (state.audio || !state.filled || state.clearTimer) continue;
+            state.clearTimer = setTimeout(() => {
+                state.filled = 0;
+                this.sync();
+            }, FINISHED_HOLD_MS);
+        }
     }
 
     // ----- Audio wiring -----
@@ -367,6 +378,8 @@ module.exports = class AudioSpeakerIndicator {
             this.messages.set(key, state);
         }
 
+        clearTimeout(state.clearTimer);
+        state.clearTimer = null;
         state.audio = audioEl;
         state.bar = this.settings.progressBar ? this.barEmojis() : [];
         state.filled = this.filledSegments(audioEl, state.bar.length);
@@ -450,7 +463,7 @@ module.exports = class AudioSpeakerIndicator {
 
         // Best-effort: remove every reaction we added.
         for (const state of this.messages.values()) {
-            if (!state.audio) continue;
+            clearTimeout(state.clearTimer);
             state.audio = null;
             state.filled = 0;
         }

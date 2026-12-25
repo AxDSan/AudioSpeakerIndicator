@@ -6,7 +6,7 @@ play it: a 🔊 reaction, plus percentage marks built from custom emoji reaction
 ```
 start     🔊 :number_1:
 halfway   🔊 :number_1: :number_25: :number_50:
-finished  :number_1: :number_25: :number_50: :number_75: :number_100:
+finished  :number_1: :number_25: :number_50: :number_75: :number_100:  (held 1 s, then all removed)
 paused    (all removed)
 ```
 
@@ -52,7 +52,7 @@ Then enable **AudioSpeakerIndicator** in User Settings → Plugins.
 - **One request per reaction.** Every add and removal is sent one at a time with a 250 ms gap, so
   short clips lag.
 - **Emojis must be distinct.** Duplicates and the speaker emoji are dropped, which shifts the later marks.
-- **Pause clears everything.** Finishing removes the speaker and keeps the marks.
+- **Pause clears everything.** Finishing removes the speaker, shows all marks for a second, then removes them.
 - A clip that reports no duration gets only the speaker reaction.
 - Cleanup is best-effort: if Discord quits mid-play or a removal fails, reactions stay until you remove
   them.
